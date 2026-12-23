@@ -6,6 +6,8 @@ mode, so it does not reserve the device exclusively. The selected endpoint is
 resolved once when opening a stream; unexpected device removal ends that stream.
 The component does not write or send samples and nothing calls it in the app.
 
+The branch also includes the shared microphone stream framing in src/core/microphone_link.h. It serializes bounded 20 ms frames, handles split reads and writes, and rejects unsupported versions, oversized packets and truncated payloads without delivering partial samples. The synthetic test uses no microphone or VM. This code does not open a socket, allocate a Hyper-V service, or register an audio endpoint. A worker must supply cancellable I/O; after any framing or I/O error it must close the stream, not attempt to resynchronize it.
+
 The existing Windows mechanism does the reverse: appsandbox-audio uses WASAPI
 loopback on the guest playback endpoint, sends it over Hyper-V socket service
 0004, and the host viewer plays it. A playback endpoint is not an eCapture
