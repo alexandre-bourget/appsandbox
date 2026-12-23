@@ -1,6 +1,7 @@
 #include <winsock2.h>
 #include "../core/file_transfer.h"
 #include "hcs_vm.h"
+#include "gpu_assignment.h"
 #include "vm_agent.h"
 #include "ui.h"
 #include "disk_util.h"   /* ASB_IS_ARM64 */
@@ -1113,7 +1114,7 @@ BOOL hcs_build_vm_json(const VmConfig *config, const wchar_t *endpoint_guid,
     /* Plan9 shares — GPU driver directories for agent p9copy.
        Skip for template VMs (no GPU assigned during template creation). */
     plan9_section[0] = L'\0';
-    if (config->gpu_mode == GPU_DEFAULT && !config->is_template) {
+    if (config->gpu_mode != GPU_NONE && !config->is_template) {
         wchar_t esc_buf[MAX_PATH * 2];
         wchar_t shares[8192];
         int share_count = 0;
@@ -1447,16 +1448,44 @@ static HRESULT hcs_apply_gpu(VmInstance *instance)
 {
     HCS_OPERATION op;
     HRESULT hr = E_FAIL;
-    wchar_t modify_json[2048];
+    wchar_t modify_json[MAX_GPUS * 1056 + 512];
     wchar_t gpu_id_esc[1024];
     int attempt;
 
     if (!pfnModify || !instance->handle)
         return E_NOT_VALID_STATE;
-    if (instance->gpu_mode != GPU_DEFAULT)
+    if (instance->gpu_mode == GPU_NONE)
         return S_OK;
 
     ui_log(L"Applying GPU-PV...");
+
+    if (instance->gpu_mode == GPU_ALL) {
+        GpuList *list = calloc(1, sizeof(*list));
+        const wchar_t *ids[MAX_GPUS];
+        int i, count = 0;
+        BOOL built = FALSE;
+        if (!list) return E_OUTOFMEMORY;
+        if (gpu_enumerate(list)) {
+            for (i = 0; i < list->count; i++)
+                if (gpu_is_available(list->gpus[i].interface_path))
+                    ids[count++] = list->gpus[i].interface_path;
+            built = asb_gpu_assignment_list(ids, count, modify_json, ARRAYSIZE(modify_json));
+        }
+        free(list);
+        if (!built) {
+            ui_log(L"Multi-GPU request not applied: need at least two current GPU-PV adapters.");
+            return HRESULT_FROM_WIN32(ERROR_NOT_SUPPORTED);
+        }
+        op = pfnCreateOp(NULL, NULL);
+        if (!op) return E_OUTOFMEMORY;
+        hr = pfnModify(instance->handle, op, modify_json, NULL);
+        hr = hcs_exec_and_wait(hr, op);
+        if (FAILED(hr))
+            ui_log(L"Multi-GPU assignment rejected by HCS (0x%08X); no default-GPU fallback.", hr);
+        else
+            ui_log(L"GPU-PV applied to %d adapters.", count);
+        return hr;
+    }
 
     for (attempt = 0; attempt < 2; attempt++) {
         if (instance->gpu_id[0] &&

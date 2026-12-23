@@ -76,14 +76,19 @@ static void update_vm_gpu_name(VmInstance *vm)
 {
     const GpuInfo *gpu = find_gpu(vm->gpu_id);
     wcscpy_s(vm->gpu_name, ARRAYSIZE(vm->gpu_name),
+        vm->gpu_mode == GPU_ALL ? L"All compatible GPUs" :
         vm->gpu_mode == GPU_DEFAULT ? (gpu ? gpu->name : L"Default GPU") : L"None");
 }
 
 static BOOL resolve_vm_gpu_selection(VmInstance *vm)
 {
     BOOL changed = FALSE;
-    if (vm->gpu_mode > GPU_DEFAULT) {
+    if (vm->gpu_mode < GPU_NONE || vm->gpu_mode > GPU_ALL) {
         vm->gpu_mode = GPU_DEFAULT;
+        vm->gpu_id[0] = L'\0';
+        changed = TRUE;
+    }
+    if (vm->gpu_mode == GPU_ALL && vm->gpu_id[0]) {
         vm->gpu_id[0] = L'\0';
         changed = TRUE;
     }
@@ -104,8 +109,13 @@ static BOOL resolve_vm_gpu_selection(VmInstance *vm)
 
 ASB_API const wchar_t *asb_validate_gpu_selection(int gpu_mode, const wchar_t *gpu_id)
 {
-    if (gpu_mode < GPU_NONE || gpu_mode > GPU_DEFAULT)
+    if (gpu_mode < GPU_NONE || gpu_mode > GPU_ALL)
         return L"Invalid GPU mode.";
+    if (gpu_mode == GPU_ALL) {
+        if (gpu_id && gpu_id[0]) return L"All compatible GPUs requires an empty gpuId.";
+        if (g_gpu_list.count < 2) return L"All compatible GPUs requires at least two eligible adapters.";
+        return NULL;
+    }
     if (!gpu_id || !gpu_id[0]) return NULL;
     if (wcslen(gpu_id) >= ARRAYSIZE(g_gpu_list.gpus[0].interface_path))
         return L"GPU identifier is too long.";
@@ -170,7 +180,7 @@ static void prepare_gpu_driver_shares(VmConfig *config, BOOL for_boot)
     GpuList *current = NULL, *gpus = &g_gpu_list;
     BOOL windows;
     config->gpu_shares.count = 0;
-    if (config->gpu_mode != GPU_DEFAULT || config->is_template) return;
+    if (config->gpu_mode == GPU_NONE || config->is_template) return;
     windows = _wcsicmp(config->os_type, L"Windows") == 0;
 #if defined(_M_X64)
     if (windows && for_boot) {
@@ -3787,7 +3797,7 @@ ASB_API HRESULT asb_vm_set_display_monitor_enabled(AsbVm vm, BOOL enabled)
 ASB_API int asb_vm_display_hdr_state(AsbVm vm)
 {
     VmInstance *inst = vm_inst(vm);
-    if (!inst || !inst->agent_online || !inst->idd_ready || inst->gpu_mode != GPU_DEFAULT) return -1;
+    if (!inst || !inst->agent_online || !inst->idd_ready || inst->gpu_mode == GPU_NONE) return -1;
     return InterlockedCompareExchange(&inst->display_hdr_state, 0, 0) - 1;
 }
 

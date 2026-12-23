@@ -377,8 +377,8 @@ For a new Windows or Ubuntu VM, choose graphics by host:
 | `ramMb` | At least 4096 MB and an even integer. Omitted or zero uses half the host's RAM, with a 4096 MB floor and a 12288 MB cap. The cap applies only to the automatic default; explicit allocations can be larger. |
 | `hddGb` | Ubuntu 26.04 LTS: at least 40 GB, default 40 GB. Windows/macOS: at least 64 GB, default 64 GB. Omitted or zero selects the default. Template clones default to the larger of the guest minimum and the template's disk capacity, and cannot be smaller than their template. |
 | `cpuCores` | At least 1. Omitted or zero uses 4. |
-| `gpuMode` | `0` None, `1` Default GPU mode. Acceleration depends on the host and guest platform. |
-| `gpuId` | Select an ID from `host()["gpus"]`. On Mac, use `appsandbox-metal` when listed for a Windows or Ubuntu VM. Omit it for template builds and macOS guests. |
+| `gpuMode` | `0` None, `1` default or selected GPU, `2` all currently eligible GPU-PV adapters (experimental, Windows host only). |
+| `gpuId` | Select an ID from `host()["gpus"]`. On Mac, use `appsandbox-metal` when listed for a Windows or Ubuntu VM. Omit it for template builds and macOS guests. Leave empty for mode 2. |
 | `gpuMemoryMb` | App Sandbox Metal GPU memory budget in MiB. The minimum and default are 2048. Zero selects the default. Available memory also depends on VM RAM and other running VMs. |
 | `networkMode` | Defaults to `1` NAT. Supported values are listed in `capabilities.networkModes`. |
 | `netAdapter` | For External mode on Windows hosts, use a host adapter name or the `netAdapter` value of an existing switch from `host()`. |
@@ -393,6 +393,8 @@ Requests use JSON integers, booleans, and strings of the declared types. Unknown
 fields, duplicate JSON keys, malformed JSON, invalid Unicode, NUL characters,
 and oversized bodies are rejected. The JSON request-body limit is 65,535 bytes.
 The SDK sends RAM values as supplied; use an even number of megabytes.
+
+Experimental Windows-host mode: `gpuMode: 2` requests all currently eligible GPU-PV adapters as an explicit HCS assignment list (not future attached adapters). It requires at least two adapters, an empty `gpuId`, and a stopped VM to change the selection. HCS acceptance and guest driver support are platform-dependent. A successful configuration edit is not evidence that the guest received both GPUs; inspect Device Manager after boot. This mode does not select a GPU for a specific guest application.
 
 ### Python methods
 

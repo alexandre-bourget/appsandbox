@@ -1299,7 +1299,7 @@ static const char *validate_create(const wchar_t *name, const wchar_t *os,
     if (!resource_error && hdd_gb) resource_error=asb_api_validate_hdd_gb(hdd_gb,is_linux);
     if (resource_error) return resource_error;
     if (cpu_cores != 0 && cpu_cores < 1) return "CPU cores must be at least 1.";
-    if (gpu_mode < 0 || gpu_mode > 1)    return "gpuMode must be 0 (None) or 1 (Default GPU).";
+    if (gpu_mode < GPU_NONE || gpu_mode > GPU_ALL) return "gpuMode must be 0 (None), 1 (Default or selected GPU), or 2 (all compatible GPUs).";
     if (net_mode < 0 || net_mode > 3)    return "networkMode must be 0 (None), 1 (NAT), 2 (External), or 3 (Internal).";
 
     return NULL;
