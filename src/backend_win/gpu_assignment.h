@@ -22,7 +22,7 @@ static inline int asb_gpu_assignment_list(const wchar_t *const *ids, int count,
     int i, j;
     if (!out || !cap) return 0;
     out[0] = L'\0';
-    if (!ids || count < 2) return 0;
+    if (!ids || count < 1) return 0;
     if (!asb_gpu_assignment_append(&p, &left,
             L"{\"ResourcePath\":\"VirtualMachine/ComputeTopology/Gpu\","
             L"\"RequestType\":\"Update\",\"Settings\":{\"AssignmentMode\":\"List\","

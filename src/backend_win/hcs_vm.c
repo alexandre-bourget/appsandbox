@@ -1442,10 +1442,16 @@ HRESULT hcs_create_vm_with_endpoint(const VmConfig *config, const wchar_t *endpo
     return hr;
 }
 
+static HRESULT hcs_submit_gpu_assignment(VmInstance *instance, const wchar_t *json)
+{
+    HCS_OPERATION op = pfnCreateOp(NULL, NULL);
+    if (!op) return E_OUTOFMEMORY;
+    return hcs_exec_and_wait(pfnModify(instance->handle, op, json, NULL), op);
+}
+
 static HRESULT hcs_apply_all_gpus(VmInstance *instance)
 {
     wchar_t modify_json[MAX_GPUS * 1056 + 512];
-    HCS_OPERATION op;
     HRESULT hr;
     GpuList *list = calloc(1, sizeof(*list));
     const wchar_t *ids[MAX_GPUS];
@@ -1456,17 +1462,14 @@ static HRESULT hcs_apply_all_gpus(VmInstance *instance)
         for (i = 0; i < list->count; i++)
             if (gpu_is_available(list->gpus[i].interface_path))
                 ids[count++] = list->gpus[i].interface_path;
-        built = asb_gpu_assignment_list(ids, count, modify_json, ARRAYSIZE(modify_json));
+        built = count >= 2 && asb_gpu_assignment_list(ids, count, modify_json, ARRAYSIZE(modify_json));
     }
     free(list);
     if (!built) {
         ui_log(L"Multi-GPU request not applied: need at least two current GPU-PV adapters.");
         return HRESULT_FROM_WIN32(ERROR_NOT_SUPPORTED);
     }
-    op = pfnCreateOp(NULL, NULL);
-    if (!op) return E_OUTOFMEMORY;
-    hr = pfnModify(instance->handle, op, modify_json, NULL);
-    hr = hcs_exec_and_wait(hr, op);
+    hr = hcs_submit_gpu_assignment(instance, modify_json);
     if (FAILED(hr))
         ui_log(L"Multi-GPU assignment rejected by HCS (0x%08X); no default-GPU fallback.", hr);
     else
@@ -1478,10 +1481,8 @@ static HRESULT hcs_apply_all_gpus(VmInstance *instance)
    Sequence: Create → Start → ModifyGpu. */
 static HRESULT hcs_apply_gpu(VmInstance *instance)
 {
-    HCS_OPERATION op;
     HRESULT hr = E_FAIL;
     wchar_t modify_json[2048];
-    wchar_t gpu_id_esc[1024];
     int attempt;
 
     if (!pfnModify || !instance->handle)
@@ -1500,17 +1501,11 @@ static HRESULT hcs_apply_gpu(VmInstance *instance)
             wcscpy_s(instance->gpu_name, 256, L"Default GPU");
         }
         if (instance->gpu_id[0]) {
-            escape_json_path(instance->gpu_id, gpu_id_esc, 1024);
-            swprintf_s(modify_json, 2048,
-                L"{"
-                L"\"ResourcePath\":\"VirtualMachine/ComputeTopology/Gpu\","
-                L"\"RequestType\":\"Update\","
-                L"\"Settings\":{"
-                    L"\"AssignmentMode\":\"List\","
-                    L"\"AssignmentRequest\":{\"%s\":65535},"
-                    L"\"AllowVendorExtension\":true"
-                L"}"
-                L"}", gpu_id_esc);
+            const wchar_t *ids[] = {instance->gpu_id};
+            if (!asb_gpu_assignment_list(ids, 1, modify_json, ARRAYSIZE(modify_json))) {
+                hr = HRESULT_FROM_WIN32(ERROR_INVALID_DATA);
+                break;
+            }
         } else {
             wcscpy_s(modify_json, 2048,
                 L"{"
@@ -1523,10 +1518,8 @@ static HRESULT hcs_apply_gpu(VmInstance *instance)
                 L"}");
         }
 
-        op = pfnCreateOp(NULL, NULL);
-        if (!op) return E_OUTOFMEMORY;
-        hr = pfnModify(instance->handle, op, modify_json, NULL);
-        hr = hcs_exec_and_wait(hr, op);
+        hr = hcs_submit_gpu_assignment(instance, modify_json);
+        if (hr == E_OUTOFMEMORY) return hr;
         if (SUCCEEDED(hr) || !instance->gpu_id[0] || gpu_is_available(instance->gpu_id))
             break;
         instance->gpu_id[0] = L'\0';

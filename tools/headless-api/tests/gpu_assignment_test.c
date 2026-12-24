@@ -15,7 +15,10 @@ int main(void)
     assert(wcsstr(result, L"\"AssignmentRequest\":{\"\\\\intel\":65535,\"\\\\nvidia\":65535}"));
     assert(asb_gpu_assignment_list(quoted, 2, result, 512));
     assert(wcsstr(result, L"quote\\\"gpu"));
-    assert(!asb_gpu_assignment_list(pair, 1, result, 512));
+    assert(asb_gpu_assignment_list(pair, 1, result, 512));
+    assert(wcsstr(result, L"\"AssignmentMode\":\"List\""));
+    assert(wcsstr(result, L"\"AssignmentRequest\":{\"\\\\intel\":65535}"));
+    assert(!asb_gpu_assignment_list(pair, 0, result, 512));
     assert(!asb_gpu_assignment_list(pair, 2, result, 8));
     assert(!asb_gpu_assignment_list(duplicate, 2, result, 512));
     assert(!asb_gpu_assignment_list(invalid, 2, result, 512));
