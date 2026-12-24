@@ -237,7 +237,7 @@ static BOOL send_gpu_shares(AgentConn *conn, SOCKET s, const VmInstance *vm)
     char header[64];
     int i, shim_index = -1;
     if (conn->shim_delivery.requested) return TRUE;
-    if (vm->gpu_mode == 0 || vm->gpu_shares.count == 0) {
+    if (!gpu_mode_uses_gpu_pv(vm->gpu_mode) || vm->gpu_shares.count == 0) {
         send_line(s, "gpu_none", FALSE);
         return TRUE;
     }
@@ -248,7 +248,9 @@ static BOOL send_gpu_shares(AgentConn *conn, SOCKET s, const VmInstance *vm)
             break;
         }
     }
-    sprintf_s(header, sizeof(header), "gpu_query_response:%d", vm->gpu_shares.count);
+    /* Older agents read only the leading count. */
+    sprintf_s(header, sizeof(header), "gpu_query_response:%d%s", vm->gpu_shares.count,
+              vm->gpu_mode == GPU_ALL && !_wcsicmp(vm->os_type, L"Windows") ? ":all" : "");
     if (send_line(s, header, shim_index >= 0) <= 0 && shim_index >= 0) return FALSE;
     for (i = 0; i < vm->gpu_shares.count; i++) {
         wchar_t filter[4096];

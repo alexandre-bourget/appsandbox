@@ -37,6 +37,7 @@ typedef struct AsbDisplay AsbDisplay;
 
 #define ASB_GPU_NONE     0
 #define ASB_GPU_DEFAULT  1
+#define ASB_GPU_ALL      3 /* Windows host: all presently eligible GPU-PV adapters. */
 
 /* ---- Network modes ---- */
 
@@ -56,7 +57,7 @@ typedef struct {
     DWORD  ram_mb;
     DWORD  hdd_gb;
     DWORD  cpu_cores;
-    int    gpu_mode;               /* ASB_GPU_NONE or ASB_GPU_DEFAULT */
+    int    gpu_mode;               /* ASB_GPU_NONE, ASB_GPU_DEFAULT or ASB_GPU_ALL */
     int    network_mode;           /* ASB_NET_NONE / NAT / EXTERNAL / INTERNAL */
     const wchar_t *net_adapter;    /* for external mode, or NULL for auto */
     const wchar_t *username;

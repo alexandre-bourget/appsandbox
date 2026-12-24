@@ -166,9 +166,10 @@ typedef struct {
     GpuShareInfo shares[MAX_GPU_SHARES];
     int          count;
     AsbConn *    notify_sock;    /* Socket to send progress/done to host */
-    volatile BOOL copying;
+    volatile LONG copying;
     HANDLE       thread;
     BOOL         activation_pending;
+    BOOL         all_compatible_gpus;
     volatile LONG cancelled;
 } GpuCopyState;
 
@@ -180,22 +181,30 @@ static BOOL enable_privilege(LPCWSTR priv_name);
 
 /* ---- GPU copy background thread ---- */
 
-/* Check if any Display class device using vrd.inf has error code 43.
-   Returns TRUE if at least one vrd.inf device has problem 43. */
-static BOOL check_gpu_error43(BOOL *present, BOOL *ready)
+typedef struct {
+    unsigned present;
+    unsigned started;
+    unsigned error43;
+    DEVINST failed[2];
+} GpuDeviceStatus;
+
+static BOOL gpu_copy_cancelled(void *context);
+
+static BOOL gpu_has_error43(ULONG status, ULONG problem)
 {
-    HDEVINFO devs;
+    return (status & DN_HAS_PROBLEM) && problem == CM_PROB_FAILED_POST_START;
+}
+
+static GpuDeviceStatus query_vrd_devices(void)
+{
+    GpuDeviceStatus devices = {0};
+    HDEVINFO devs = SetupDiGetClassDevsW(&GUID_DISPLAY_CLASS, NULL, NULL, DIGCF_PRESENT);
     SP_DEVINFO_DATA dev_info;
     DWORD idx;
-    BOOL found_error43 = FALSE;
 
-    if (present) *present = FALSE;
-    if (ready) *ready = FALSE;
-
-    devs = SetupDiGetClassDevsW(&GUID_DISPLAY_CLASS, NULL, NULL, DIGCF_PRESENT);
     if (devs == INVALID_HANDLE_VALUE) {
         agent_log("GPU check: SetupDiGetClassDevs failed (%lu).", GetLastError());
-        return FALSE;
+        return devices;
     }
 
     dev_info.cbSize = sizeof(dev_info);
@@ -203,44 +212,31 @@ static BOOL check_gpu_error43(BOOL *present, BOOL *ready)
         DEVPROPTYPE prop_type;
         wchar_t inf_path[MAX_PATH] = {0};
         ULONG status = 0, problem = 0;
-        CONFIGRET cr;
-        wchar_t dev_id[512] = {0};
 
-        CM_Get_Device_IDW(dev_info.DevInst, dev_id, 512, 0);
-
-        /* Get driver inf path */
         if (!SetupDiGetDevicePropertyW(devs, &dev_info, &DPKEY_DriverInfPath,
                                         &prop_type, (PBYTE)inf_path,
-                                        sizeof(inf_path), NULL, 0)) {
-            continue;
-        }
-
-        /* Only care about vrd.inf (GPU-PV virtual render driver) */
-        if (_wcsicmp(inf_path, L"vrd.inf") != 0)
+                                        sizeof(inf_path), NULL, 0) ||
+            _wcsicmp(inf_path, L"vrd.inf") != 0)
             continue;
 
-        if (present) *present = TRUE;
-
-        agent_log("GPU check: found vrd.inf device: %ls", dev_id);
-
-        cr = CM_Get_DevNode_Status(&status, &problem, dev_info.DevInst, 0);
+        devices.present++;
+        CONFIGRET cr = CM_Get_DevNode_Status(&status, &problem, dev_info.DevInst, 0);
         if (cr != CR_SUCCESS) {
-            agent_log("GPU check: CM_Get_DevNode_Status failed (%lu) for %ls.", cr, dev_id);
+            agent_log("GPU check: CM_Get_DevNode_Status failed (%lu).", cr);
             continue;
         }
 
-        if (ready && (status & DN_STARTED) && !problem) *ready = TRUE;
-        if (problem == 43) {
-            agent_log("GPU check: device %ls has error 43.", dev_id);
-            found_error43 = TRUE;
-        } else {
-            agent_log("GPU check: device %ls OK (status=0x%lx, problem=%lu).",
-                      dev_id, status, problem);
+        if (gpu_has_error43(status, problem)) {
+            if (devices.error43 < sizeof(devices.failed) / sizeof(devices.failed[0]))
+                devices.failed[devices.error43] = dev_info.DevInst;
+            devices.error43++;
+        } else if ((status & DN_STARTED) && !(status & DN_HAS_PROBLEM)) {
+            devices.started++;
         }
     }
 
     SetupDiDestroyDeviceInfoList(devs);
-    return found_error43;
+    return devices;
 }
 
 /* Disable and re-enable vrd.inf display devices.
@@ -277,7 +273,7 @@ static BOOL cycle_gpu_devices(AsbConn *notify_sock, BOOL only_error43)
 
         if (only_error43) {
             cr = CM_Get_DevNode_Status(&status, &problem, dev_info.DevInst, 0);
-            if (cr != CR_SUCCESS || problem != 43)
+            if (cr != CR_SUCCESS || !gpu_has_error43(status, problem))
                 continue;
         }
 
@@ -316,6 +312,94 @@ static BOOL cycle_gpu_devices(AsbConn *notify_sock, BOOL only_error43)
 
     SetupDiDestroyDeviceInfoList(devs);
     return result;
+}
+
+static BOOL gpu_pair_started(const DEVINST devices[2])
+{
+    for (int i = 0; i < 2; i++) {
+        ULONG status = 0, problem = 0;
+        if (CM_Get_DevNode_Status(&status, &problem, devices[i], 0) != CR_SUCCESS ||
+            !(status & DN_STARTED) || (status & DN_HAS_PROBLEM))
+            return FALSE;
+    }
+    return TRUE;
+}
+
+static BOOL recover_gpu_pair(GpuCopyState *state, const DEVINST devices[2])
+{
+    int disabled = 0;
+    BOOL restored[2] = {FALSE, FALSE};
+
+    agent_log("GPU recovery: disabling both adapters with code 43.");
+    for (; disabled < 2 && !gpu_copy_cancelled(state); disabled++) {
+        CONFIGRET cr = CM_Disable_DevNode(devices[disabled], 0);
+        if (cr != CR_SUCCESS) {
+            agent_log("GPU recovery: disable failed for adapter %d (%lu).", disabled + 1, cr);
+            break;
+        }
+    }
+    if (disabled == 2)
+        WaitForSingleObject(g_stop_event, 1000);
+
+    /* Restore every adapter we disabled, even after a failure or cancellation. */
+    for (int attempt = 0; attempt < 2; attempt++) {
+        for (int i = 0; i < disabled; i++) {
+            if (restored[i]) continue;
+            CONFIGRET cr = CM_Enable_DevNode(devices[i], 0);
+            restored[i] = cr == CR_SUCCESS;
+            if (!restored[i])
+                agent_log("GPU recovery: enable failed for adapter %d (%lu).", i + 1, cr);
+        }
+    }
+    if (disabled != 2 || !restored[0] || !restored[1])
+        return FALSE;
+
+    for (int attempt = 0; attempt < 20 && !gpu_copy_cancelled(state); attempt++) {
+        if (gpu_pair_started(devices)) {
+            agent_log("GPU recovery: both adapters started.");
+            if (state->notify_sock != NULL) send_line(state->notify_sock, "gpu_device_ok");
+            return TRUE;
+        }
+        if (WaitForSingleObject(g_stop_event, 500) != WAIT_TIMEOUT) break;
+    }
+    agent_log("GPU recovery: both adapters could not be verified as started.");
+    return FALSE;
+}
+
+static BOOL recover_windows_gpu_pair(GpuCopyState *state, BOOL *pair_attempted)
+{
+    for (int attempt = 0; !gpu_copy_cancelled(state); attempt++) {
+        GpuDeviceStatus devices = query_vrd_devices();
+        if (devices.present == 2 && devices.error43 == 2) {
+            *pair_attempted = TRUE;
+            return recover_gpu_pair(state, devices.failed);
+        }
+
+        /* The second adapter can enter code 43 after the first status query. */
+        if (devices.present == 2 && devices.started < 2 && attempt < 19) {
+            if (WaitForSingleObject(g_stop_event, 500) != WAIT_TIMEOUT) break;
+            continue;
+        }
+
+        break;
+    }
+    return TRUE;
+}
+
+static void watch_windows_gpu_pair(GpuCopyState *state, BOOL pair_attempted)
+{
+    while (!gpu_copy_cancelled(state)) {
+        if (WaitForSingleObject(g_stop_event, 2000) != WAIT_TIMEOUT || gpu_copy_cancelled(state))
+            break;
+
+        GpuDeviceStatus devices = query_vrd_devices();
+        if (devices.present != 2) continue;
+        if (devices.started == 2) pair_attempted = FALSE;
+        if (devices.error43 == 2 && !pair_attempted) {
+            pair_attempted = TRUE;
+            recover_gpu_pair(state, devices.failed);
+        }
+    }
 }
 
 /* WTS constants — defined manually to avoid wtsapi32.h dependency (dynamic load) */
@@ -690,19 +774,17 @@ done:
 
 static BOOL metal_gpu_ready(GpuCopyState *state, BOOL activate)
 {
-    BOOL present = FALSE, ready = FALSE;
     for (int attempt = 0; attempt < 20 && !gpu_copy_cancelled(state); ++attempt) {
-        check_gpu_error43(&present, &ready);
-        if (present) {
-            if (!activate && ready) return TRUE;
+        GpuDeviceStatus devices = query_vrd_devices();
+        if (devices.present) {
+            if (!activate && devices.started > 0) return TRUE;
             if (!cycle_gpu_devices(state->notify_sock, FALSE)) return FALSE;
             break;
         }
         Sleep(500);
     }
     for (int attempt = 0; attempt < 20 && !gpu_copy_cancelled(state); ++attempt) {
-        check_gpu_error43(NULL, &ready);
-        if (ready) return TRUE;
+        if (query_vrd_devices().started > 0) return TRUE;
         Sleep(500);
     }
     return FALSE;
@@ -730,6 +812,7 @@ static DWORD WINAPI gpu_copy_thread(LPVOID param)
     int i;
     int total_files = 0;
     int failed_shares = 0;
+    BOOL pair_attempted = FALSE;
     char msg[256];
     wchar_t gl_dir[MAX_PATH], native_dir[MAX_PATH], video_dir[MAX_PATH], metal_dir[MAX_PATH];
     BOOL (*commit_default)(const wchar_t *, const wchar_t *) =
@@ -844,7 +927,7 @@ static DWORD WINAPI gpu_copy_thread(LPVOID param)
 
     if (gpu_copy_cancelled(state)) {
         agent_log("GPU copy cancelled before provisioning or activation.");
-        state->copying = FALSE;
+        InterlockedExchange(&state->copying, FALSE);
         return 0;
     }
     if (failed_shares == 0 && metal_dir[0] && !prepare_metal_driver_package(metal_dir)) {
@@ -862,10 +945,13 @@ static DWORD WINAPI gpu_copy_thread(LPVOID param)
             state->activation_pending = FALSE;
         else
             failed_shares++;
-    } else if (failed_shares == 0 && !gpu_copy_cancelled(state) &&
-               total_files > 0 && check_gpu_error43(NULL, NULL)) {
-        agent_log("GPU drivers copied and error 43 detected - attempting device restart.");
-        if (!cycle_gpu_devices(state->notify_sock, TRUE)) failed_shares++;
+    } else if (failed_shares == 0 && !gpu_copy_cancelled(state)) {
+        if (state->all_compatible_gpus) {
+            if (!recover_windows_gpu_pair(state, &pair_attempted)) failed_shares++;
+        } else if (total_files > 0 && query_vrd_devices().error43 > 0) {
+            agent_log("GPU drivers copied and error 43 detected - attempting device restart.");
+            if (!cycle_gpu_devices(state->notify_sock, TRUE)) failed_shares++;
+        }
     }
 
     if (failed_shares == 0 && video_dir[0] && !gpu_copy_cancelled(state)) {
@@ -898,14 +984,30 @@ static DWORD WINAPI gpu_copy_thread(LPVOID param)
     if (!gpu_copy_cancelled(state) && state->notify_sock != NULL)
         send_line(state->notify_sock, msg);
 
-    state->copying = FALSE;
+    InterlockedExchange(&state->copying, FALSE);
+
+    /* GPU devices can report code 43 after the host has received the copy result. */
+    if (failed_shares == 0 && state->all_compatible_gpus && !metal_dir[0])
+        watch_windows_gpu_pair(state, pair_attempted);
     return 0;
 }
 
+static void stop_gpu_worker(void)
+{
+    if (g_gpu_copy.thread) {
+        InterlockedExchange(&g_gpu_copy.cancelled, TRUE);
+        agent_log("Waiting for GPU worker to finish...");
+        WaitForSingleObject(g_gpu_copy.thread, INFINITE);
+        CloseHandle(g_gpu_copy.thread);
+        g_gpu_copy.thread = NULL;
+    }
+    g_gpu_copy.notify_sock = NULL;
+}
+
 /* Parse gpu_query_response and start background copy.
-   Format: "gpu_query_response:N" followed by N lines of "share|dest|filter"
-   (filter may be empty). */
-static void handle_gpu_query_response(AsbConn *client, int share_count)
+   A ":all" suffix requests paired recovery for the Windows multi-GPU mode.
+   The header is followed by N lines of "share|dest|filter". */
+static void handle_gpu_query_response(AsbConn *client, int share_count, BOOL all_compatible_gpus)
 {
     int i;
     HANDLE thread;
@@ -915,7 +1017,7 @@ static void handle_gpu_query_response(AsbConn *client, int share_count)
         return;
     }
 
-    if (g_gpu_copy.copying) {
+    if (InterlockedCompareExchange(&g_gpu_copy.copying, FALSE, FALSE)) {
         agent_log("GPU copy already in progress, draining share list.");
         for (i = 0; i < share_count; i++) {
             char line[8192];
@@ -924,12 +1026,7 @@ static void handle_gpu_query_response(AsbConn *client, int share_count)
         return;
     }
 
-    if (g_gpu_copy.thread) {
-        WaitForSingleObject(g_gpu_copy.thread, INFINITE);
-        CloseHandle(g_gpu_copy.thread);
-        g_gpu_copy.thread = NULL;
-    }
-
+    stop_gpu_worker();
     g_gpu_copy.count = 0;
 
     for (i = 0; i < share_count; i++) {
@@ -981,14 +1078,15 @@ static void handle_gpu_query_response(AsbConn *client, int share_count)
 
     /* Start background copy */
     g_gpu_copy.notify_sock = client;
+    g_gpu_copy.all_compatible_gpus = all_compatible_gpus;
     InterlockedExchange(&g_gpu_copy.cancelled, FALSE);
-    g_gpu_copy.copying = TRUE;
+    InterlockedExchange(&g_gpu_copy.copying, TRUE);
     thread = CreateThread(NULL, 0, gpu_copy_thread, &g_gpu_copy, 0, NULL);
     if (thread)
         g_gpu_copy.thread = thread;
     else {
         agent_log("Failed to create GPU copy thread (error %lu).", GetLastError());
-        g_gpu_copy.copying = FALSE;
+        InterlockedExchange(&g_gpu_copy.copying, FALSE);
         send_line(client, "gpu_copy_error:thread creation failed");
     }
 }
@@ -2227,11 +2325,13 @@ static void handle_client(AsbConn *client)
         }
         else if (strncmp(cmd, "gpu_query_response:", 19) == 0) {
             int share_count = atoi(cmd + 19);
+            const char *suffix = strchr(cmd + 19, ':');
             agent_log("Received GPU share list (%d shares).", share_count);
-            handle_gpu_query_response(client, share_count);
+            handle_gpu_query_response(client, share_count, suffix && !strcmp(suffix, ":all"));
         }
         else if (strcmp(cmd, "gpu_none") == 0) {
             agent_log("Host reports no GPU-PV assigned.");
+            stop_gpu_worker();
             if (asb_transport_is_ivshmem()) {
                 if (disable_metal_gpu_runtimes())
                     send_line(client, "gpu_copy_done:0");
@@ -2380,14 +2480,7 @@ static void handle_client(AsbConn *client)
         }
     }
 
-    if (g_gpu_copy.thread) {
-        InterlockedExchange(&g_gpu_copy.cancelled, TRUE);
-        agent_log("Waiting for GPU copy thread to finish...");
-        WaitForSingleObject(g_gpu_copy.thread, INFINITE);
-        CloseHandle(g_gpu_copy.thread);
-        g_gpu_copy.thread = NULL;
-    }
-    g_gpu_copy.notify_sock = NULL;
+    stop_gpu_worker();
 
     g_client_sock = NULL;
     asb_close(client);

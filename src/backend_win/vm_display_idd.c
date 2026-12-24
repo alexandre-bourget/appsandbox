@@ -3009,7 +3009,7 @@ static DWORD WINAPI idd_recv_thread_proc(LPVOID param)
         d->frame_socket = s;
         d->shared_offered = FALSE;
         d->shared_rejected = FALSE;
-        if (vm && vm->gpu_mode == GPU_DEFAULT && !d->shared_disabled) {
+        if (vm && gpu_mode_uses_gpu_pv(vm->gpu_mode) && !d->shared_disabled) {
             static volatile LONG gpu_session_id;
             BOOL clamped = FALSE;
             query.magic = DISPLAY_GPU_MAGIC;

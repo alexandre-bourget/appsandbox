@@ -1257,7 +1257,7 @@ static const wchar_t *read_gpu_selection(const wchar_t *body, int *mode,
 static const char *validate_create(const wchar_t *name, const wchar_t *os,
                                    const wchar_t *tpl, const wchar_t *img,
                                    BOOL is_template, int ram_mb, int hdd_gb,
-                                   int cpu_cores, int gpu_mode, int net_mode)
+                                   int cpu_cores, int net_mode)
 {
     int i, len; BOOL is_linux, is_win, all_digits, from_template;
 
@@ -1299,7 +1299,6 @@ static const char *validate_create(const wchar_t *name, const wchar_t *os,
     if (!resource_error && hdd_gb) resource_error=asb_api_validate_hdd_gb(hdd_gb,is_linux);
     if (resource_error) return resource_error;
     if (cpu_cores != 0 && cpu_cores < 1) return "CPU cores must be at least 1.";
-    if (gpu_mode < 0 || gpu_mode > 1)    return "gpuMode must be 0 (None) or 1 (Default GPU).";
     if (net_mode < 0 || net_mode > 3)    return "networkMode must be 0 (None), 1 (NAT), 2 (External), or 3 (Internal).";
 
     return NULL;
@@ -1714,7 +1713,7 @@ static int handle_request(PHTTP_REQUEST req)
             {
                 const char *verr = validate_create(name, os, tpl, img,
                     cfg.is_template, (int)cfg.ram_mb, (int)cfg.hdd_gb, (int)cfg.cpu_cores,
-                    cfg.gpu_mode, cfg.network_mode);
+                    cfg.network_mode);
                 if (verr) {
                     SecureZeroMemory(pass, sizeof(pass));
                     send_err(req->RequestId, 400, "Bad Request", "invalid_arg", verr);

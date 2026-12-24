@@ -20,6 +20,12 @@ typedef void *HCS_OPERATION;
 /* GPU assignment modes */
 #define GPU_NONE     0
 #define GPU_DEFAULT  1
+#define GPU_ALL      3 /* Experimental: list all presently eligible GPU-PV adapters. */
+
+static inline BOOL gpu_mode_uses_gpu_pv(int mode)
+{
+    return mode == GPU_DEFAULT || mode == GPU_ALL;
+}
 
 /* Network modes */
 #define NET_NONE     0
