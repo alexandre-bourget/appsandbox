@@ -396,9 +396,8 @@ The SDK sends RAM values as supplied; use an even number of megabytes.
 
 Experimental Windows-host mode: `gpuMode: 3` requests all currently eligible GPU-PV adapters as an explicit HCS assignment list (not future attached adapters). It requires at least two adapters, an empty `gpuId`, and a stopped VM to change the selection. HCS acceptance and guest driver support are platform-dependent. A successful configuration edit is not evidence that the guest received both GPUs; inspect Device Manager after boot. This mode does not select a GPU for a specific guest application.
 
-Windows loads a saved legacy `GpuMode=2` as `GpuMode=1` (Default GPU) and
-clears any saved GPU selection for that record. API create and edit requests
-accept modes `0`, `1`, and `3`; requests for the retired mode `2` are rejected.
+API create and edit requests accept modes `0`, `1`, and `3`. Windows
+loads unsupported saved modes as Default GPU and clears the saved GPU selection.
 
 ### Python methods
 

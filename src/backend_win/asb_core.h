@@ -37,7 +37,7 @@ typedef struct AsbDisplay AsbDisplay;
 
 #define ASB_GPU_NONE     0
 #define ASB_GPU_DEFAULT  1
-#define ASB_GPU_ALL      3 /* Windows host: all presently eligible GPU-PV adapters. Mode 2 is retired. */
+#define ASB_GPU_ALL      3 /* Windows host: all presently eligible GPU-PV adapters. */
 
 /* ---- Network modes ---- */
 

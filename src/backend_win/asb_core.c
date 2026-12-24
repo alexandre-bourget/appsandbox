@@ -82,7 +82,7 @@ static void update_vm_gpu_name(VmInstance *vm)
 
 static BOOL gpu_mode_is_valid(int mode)
 {
-    return mode == GPU_NONE || mode == GPU_DEFAULT || mode == GPU_ALL;
+    return mode == GPU_NONE || gpu_mode_uses_gpu_pv(mode);
 }
 
 static BOOL resolve_vm_gpu_selection(VmInstance *vm)
@@ -185,7 +185,7 @@ static void prepare_gpu_driver_shares(VmConfig *config, BOOL for_boot)
     GpuList *current = NULL, *gpus = &g_gpu_list;
     BOOL windows;
     config->gpu_shares.count = 0;
-    if (config->gpu_mode == GPU_NONE || config->is_template) return;
+    if (!gpu_mode_uses_gpu_pv(config->gpu_mode) || config->is_template) return;
     windows = _wcsicmp(config->os_type, L"Windows") == 0;
 #if defined(_M_X64)
     if (windows && for_boot) {
@@ -3802,7 +3802,7 @@ ASB_API HRESULT asb_vm_set_display_monitor_enabled(AsbVm vm, BOOL enabled)
 ASB_API int asb_vm_display_hdr_state(AsbVm vm)
 {
     VmInstance *inst = vm_inst(vm);
-    if (!inst || !inst->agent_online || !inst->idd_ready || inst->gpu_mode == GPU_NONE) return -1;
+    if (!inst || !inst->agent_online || !inst->idd_ready || !gpu_mode_uses_gpu_pv(inst->gpu_mode)) return -1;
     return InterlockedCompareExchange(&inst->display_hdr_state, 0, 0) - 1;
 }
 

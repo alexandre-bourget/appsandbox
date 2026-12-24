@@ -169,6 +169,7 @@ typedef struct {
     volatile LONG copying;
     HANDLE       thread;
     BOOL         activation_pending;
+    BOOL         all_compatible_gpus;
     volatile LONG cancelled;
 } GpuCopyState;
 
@@ -365,7 +366,7 @@ static BOOL recover_gpu_pair(GpuCopyState *state, const DEVINST devices[2])
     return FALSE;
 }
 
-static BOOL recover_windows_gpus(GpuCopyState *state, int total_files, BOOL *pair_attempted)
+static BOOL recover_windows_gpu_pair(GpuCopyState *state, BOOL *pair_attempted)
 {
     for (int attempt = 0; !gpu_copy_cancelled(state); attempt++) {
         GpuDeviceStatus devices = query_vrd_devices();
@@ -380,10 +381,6 @@ static BOOL recover_windows_gpus(GpuCopyState *state, int total_files, BOOL *pai
             continue;
         }
 
-        if (total_files > 0 && devices.error43 > 0 && !gpu_copy_cancelled(state)) {
-            agent_log("GPU drivers copied and error 43 detected - attempting device restart.");
-            return cycle_gpu_devices(state->notify_sock, TRUE);
-        }
         break;
     }
     return TRUE;
@@ -949,7 +946,12 @@ static DWORD WINAPI gpu_copy_thread(LPVOID param)
         else
             failed_shares++;
     } else if (failed_shares == 0 && !gpu_copy_cancelled(state)) {
-        if (!recover_windows_gpus(state, total_files, &pair_attempted)) failed_shares++;
+        if (state->all_compatible_gpus) {
+            if (!recover_windows_gpu_pair(state, &pair_attempted)) failed_shares++;
+        } else if (total_files > 0 && query_vrd_devices().error43 > 0) {
+            agent_log("GPU drivers copied and error 43 detected - attempting device restart.");
+            if (!cycle_gpu_devices(state->notify_sock, TRUE)) failed_shares++;
+        }
     }
 
     if (failed_shares == 0 && video_dir[0] && !gpu_copy_cancelled(state)) {
@@ -985,7 +987,7 @@ static DWORD WINAPI gpu_copy_thread(LPVOID param)
     InterlockedExchange(&state->copying, FALSE);
 
     /* GPU devices can report code 43 after the host has received the copy result. */
-    if (failed_shares == 0 && !metal_dir[0])
+    if (failed_shares == 0 && state->all_compatible_gpus && !metal_dir[0])
         watch_windows_gpu_pair(state, pair_attempted);
     return 0;
 }
@@ -1003,9 +1005,9 @@ static void stop_gpu_worker(void)
 }
 
 /* Parse gpu_query_response and start background copy.
-   Format: "gpu_query_response:N" followed by N lines of "share|dest|filter"
-   (filter may be empty). */
-static void handle_gpu_query_response(AsbConn *client, int share_count)
+   A ":all" suffix requests paired recovery for the Windows multi-GPU mode.
+   The header is followed by N lines of "share|dest|filter". */
+static void handle_gpu_query_response(AsbConn *client, int share_count, BOOL all_compatible_gpus)
 {
     int i;
     HANDLE thread;
@@ -1076,6 +1078,7 @@ static void handle_gpu_query_response(AsbConn *client, int share_count)
 
     /* Start background copy */
     g_gpu_copy.notify_sock = client;
+    g_gpu_copy.all_compatible_gpus = all_compatible_gpus;
     InterlockedExchange(&g_gpu_copy.cancelled, FALSE);
     InterlockedExchange(&g_gpu_copy.copying, TRUE);
     thread = CreateThread(NULL, 0, gpu_copy_thread, &g_gpu_copy, 0, NULL);
@@ -2322,8 +2325,9 @@ static void handle_client(AsbConn *client)
         }
         else if (strncmp(cmd, "gpu_query_response:", 19) == 0) {
             int share_count = atoi(cmd + 19);
+            const char *suffix = strchr(cmd + 19, ':');
             agent_log("Received GPU share list (%d shares).", share_count);
-            handle_gpu_query_response(client, share_count);
+            handle_gpu_query_response(client, share_count, suffix && !strcmp(suffix, ":all"));
         }
         else if (strcmp(cmd, "gpu_none") == 0) {
             agent_log("Host reports no GPU-PV assigned.");

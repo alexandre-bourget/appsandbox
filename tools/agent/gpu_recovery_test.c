@@ -12,6 +12,7 @@
 static DWORD clock_ms, stop_ms, late_fault_ms;
 static unsigned disabled_mask, disable_count, recovery_reports;
 static BOOL copy_done, recover_devices, second_adapter_late;
+static BOOL disable_manually_after_recovery, manual_disable_observed;
 
 static DWORD fake_wait(HANDLE handle, DWORD timeout)
 {
@@ -50,6 +51,10 @@ static CONFIGRET fake_status(ULONG *status, ULONG *problem, DEVINST device, ULON
     if (disabled_mask & (1u << device)) {
         *status = DN_HAS_PROBLEM;
         *problem = CM_PROB_DISABLED;
+    } else if (disable_manually_after_recovery && clock_ms >= 57500) {
+        *status = DN_HAS_PROBLEM;
+        *problem = device == 0 ? CM_PROB_DISABLED : CM_PROB_FAILED_POST_START;
+        if (device == 0) manual_disable_observed = TRUE;
     } else if (clock_ms >= late_fault_ms && !(recover_devices && disable_count == 2)) {
         *status = DN_HAS_PROBLEM;
         *problem = CM_PROB_FAILED_POST_START;
@@ -126,6 +131,7 @@ static BOOL fake_runtime(const wchar_t *path) { (void)path; return TRUE; }
 #undef main
 
 static void run_copy(DWORD stop_at, BOOL recovery_succeeds, BOOL second_late,
+                     BOOL all_compatible_gpus, BOOL manual_disable,
                      unsigned expected_disables, unsigned expected_reports)
 {
     GpuCopyState state = {0};
@@ -135,6 +141,9 @@ static void run_copy(DWORD stop_at, BOOL recovery_succeeds, BOOL second_late,
     copy_done = FALSE;
     recover_devices = recovery_succeeds;
     second_adapter_late = second_late;
+    disable_manually_after_recovery = manual_disable;
+    manual_disable_observed = FALSE;
+    state.all_compatible_gpus = all_compatible_gpus;
     state.copying = TRUE;
     state.count = 1;
     state.notify_sock = (AsbConn *)&state;
@@ -144,6 +153,7 @@ static void run_copy(DWORD stop_at, BOOL recovery_succeeds, BOOL second_late,
     gpu_copy_thread(&state);
 
     assert(copy_done && !state.copying);
+    assert(manual_disable_observed == manual_disable);
     assert(disable_count == expected_disables);
     assert(disabled_mask == 0 && recovery_reports == expected_reports);
 }
@@ -151,11 +161,13 @@ static void run_copy(DWORD stop_at, BOOL recovery_succeeds, BOOL second_late,
 int main(void)
 {
     InitializeCriticalSection(&g_send_cs);
-    run_copy(75000, TRUE, FALSE, 2, 1);  /* Both initially healthy, then code 43 after an empty copy. */
-    run_copy(75000, TRUE, TRUE, 2, 1);   /* The second adapter becomes visible only after copy. */
-    run_copy(75000, FALSE, FALSE, 2, 0); /* A persistent fault does not cause repeated cycles. */
-    run_copy(44000, TRUE, FALSE, 0, 0);  /* A stopped agent never cycles a later fault. */
+    run_copy(75000, TRUE, FALSE, TRUE, FALSE, 2, 1);  /* Late code 43 after an empty copy. */
+    run_copy(75000, TRUE, TRUE, TRUE, FALSE, 2, 1);   /* Second adapter becomes visible after copy. */
+    run_copy(75000, FALSE, FALSE, TRUE, FALSE, 2, 0); /* A persistent fault gets one attempt. */
+    run_copy(44000, TRUE, FALSE, TRUE, FALSE, 0, 0);  /* No cycle after the worker stops. */
+    run_copy(75000, TRUE, FALSE, FALSE, FALSE, 0, 0); /* Default mode never starts the pair watcher. */
+    run_copy(75000, TRUE, FALSE, TRUE, TRUE, 2, 1);   /* Manual disable after recovery stays in effect. */
     DeleteCriticalSection(&g_send_cs);
-    puts("4 GPU copy/recovery scenarios passed");
+    puts("6 GPU copy/recovery scenarios passed");
     return 0;
 }
