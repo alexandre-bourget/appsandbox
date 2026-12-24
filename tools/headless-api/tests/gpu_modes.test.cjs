@@ -25,29 +25,38 @@ function setup(isMac, devices) {
     ctx.populateGpus(devices);
     return {lists, ctx};
 }
-test('Windows create and edit offer an explicit multi-GPU mode with two devices', () => {
+test('Windows create and edit preserve mode 3 with two devices', () => {
     const {lists,ctx} = setup(false,gpus);
     for(const [id,list] of Object.entries(lists)) {
-        const multi = list.options.find(o => o.value === '2');
+        const multi = list.options.find(o => o.value === '3');
         assert.ok(multi, id+' is missing the multi-GPU option');
         assert.equal(multi.disabled,false);
-        list.value = '2';
-        assert.equal(ctx.selectedGpu(id).gpuMode,2);
+        ctx.setGpuSelection(id, {gpuMode: 3, gpuId: ''});
+        assert.equal(ctx.selectedGpu(id).gpuMode, 3);
         assert.equal(ctx.selectedGpu(id).gpuId,'');
         ctx.populateGpus(gpus);
-        assert.equal(list.value,'2');
-        assert.equal(list.options.filter(o=>o.value==='2').length,1);
+        assert.equal(list.value, '3');
+        assert.equal(list.options.filter(o => o.value === '3').length, 1);
     }
 });
 test('with one Windows GPU multi is disabled and single-GPU selection still works', () => {
     const {lists,ctx} = setup(false,gpus.slice(0,1));
     const list=lists['gpu-mode'];
-    assert.equal(list.options.find(o=>o.value==='2')?.disabled,true);
+    assert.equal(list.options.find(o => o.value === '3')?.disabled, true);
     list.value='gpu:intel';
     assert.equal(ctx.selectedGpu('gpu-mode').gpuMode,1);
     assert.equal(ctx.selectedGpu('gpu-mode').gpuId,'intel');
 });
 test('macOS never offers Windows multi-GPU mode', () => {
     const {lists} = setup(true,gpus);
-    assert.equal(lists['gpu-mode'].options.some(o=>o.value==='2'),false);
+    assert.equal(lists['gpu-mode'].options.some(o => o.value === '3'), false);
+});
+
+test('Windows selectors fall back to default for retired mode 2', () => {
+    const {lists, ctx} = setup(false, gpus);
+    for (const id of Object.keys(lists)) {
+        ctx.setGpuSelection(id, {gpuMode: 2, gpuId: ''});
+        assert.equal(ctx.selectedGpu(id).gpuMode, 1);
+        assert.equal(ctx.selectedGpu(id).gpuId, '');
+    }
 });

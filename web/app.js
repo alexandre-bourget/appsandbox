@@ -402,7 +402,7 @@ function populateGpus(gpus) {
         while (select.options.length > 2) select.remove(2);
         if (!hostBridge.isMac) {
             var all = document.createElement('option');
-            all.value = '2';
+            all.value = '3';
             all.textContent = 'All compatible GPUs (experimental)';
             all.title = 'Share all currently eligible GPU-PV adapters on this Windows host';
             all.disabled = gpus.filter(function(gpu) { return !!gpu.id; }).length < 2;
@@ -1303,7 +1303,7 @@ function vmAction(action, label, enabled, handler, title) {
 }
 
 function updateSpecs(entry, vm) {
-    var gpu = vm.gpuName || (vm.gpuMode === 2 ? 'All compatible GPUs' : vm.gpuMode === 1 ? 'Default GPU' : 'None');
+    var gpu = vm.gpuName || (vm.gpuMode === 3 ? 'All compatible GPUs' : vm.gpuMode === 1 ? 'Default GPU' : 'None');
     entry.dataset.os = vm.osType;
     entry.querySelector('.os-mark').replaceChildren(vmIcon(vm.osType));
     var specs = entry.querySelector('.resources');

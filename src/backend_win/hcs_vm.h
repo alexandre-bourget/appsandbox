@@ -20,7 +20,7 @@ typedef void *HCS_OPERATION;
 /* GPU assignment modes */
 #define GPU_NONE     0
 #define GPU_DEFAULT  1
-#define GPU_ALL      2 /* Experimental: list all presently eligible GPU-PV adapters. */
+#define GPU_ALL      3 /* Experimental: list all presently eligible GPU-PV adapters. */
 
 /* Network modes */
 #define NET_NONE     0

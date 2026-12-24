@@ -80,10 +80,15 @@ static void update_vm_gpu_name(VmInstance *vm)
         vm->gpu_mode == GPU_DEFAULT ? (gpu ? gpu->name : L"Default GPU") : L"None");
 }
 
+static BOOL gpu_mode_is_valid(int mode)
+{
+    return mode == GPU_NONE || mode == GPU_DEFAULT || mode == GPU_ALL;
+}
+
 static BOOL resolve_vm_gpu_selection(VmInstance *vm)
 {
     BOOL changed = FALSE;
-    if (vm->gpu_mode < GPU_NONE || vm->gpu_mode > GPU_ALL) {
+    if (!gpu_mode_is_valid(vm->gpu_mode)) {
         vm->gpu_mode = GPU_DEFAULT;
         vm->gpu_id[0] = L'\0';
         changed = TRUE;
@@ -109,7 +114,7 @@ static BOOL resolve_vm_gpu_selection(VmInstance *vm)
 
 ASB_API const wchar_t *asb_validate_gpu_selection(int gpu_mode, const wchar_t *gpu_id)
 {
-    if (gpu_mode < GPU_NONE || gpu_mode > GPU_ALL)
+    if (!gpu_mode_is_valid(gpu_mode))
         return L"Invalid GPU mode.";
     if (gpu_mode == GPU_ALL) {
         if (gpu_id && gpu_id[0]) return L"All compatible GPUs requires an empty gpuId.";
